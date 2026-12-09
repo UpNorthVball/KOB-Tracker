@@ -90,18 +90,54 @@ main{position:relative;z-index:1}.panel{background:linear-gradient(135deg,rgba(2
 </div>
 </main>
 
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 <script>
 'use strict';
 const N=6,G=12,colors=['#d8ff68','#5ee1df','#ffad67','#b2a1fd','#ff81a9','#79acff'],defaultNames=['Ping + Marina','BD + Avery','Noah + Grace','Mary + Josh','Yoshi + Carly','Mitch + Lan-Chi'],empty=()=>Array.from({length:N},()=>Array(G).fill(''));
 let state={names:[...defaultNames],wins:empty(),diff:empty(),metric:'combined'};
 const $=id=>document.getElementById(id),signed=n=>n>0?'+'+n:String(n),clean=(v)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),name=i=>state.names[i].trim()||'Pair '+(i+1);
-try{const s=JSON.parse(localStorage.getItem('upnorth-kob-v1'));if(s&&s.names?.length===N&&s.wins?.length===N&&s.diff?.length===N&&s.wins.every(r=>r.length===G)&&s.diff.every(r=>r.length===G)){state=s;state.metric=['combined','wins','diff'].includes(s.metric)?s.metric:'combined'}}catch{}
+// ─── SHARED SCOREBOARD ───────────────────────────────────────────────
+// Paste your Firebase Realtime Database URL between the quotes below
+// (looks like https://your-project-default-rtdb.firebaseio.com).
+// Leave it blank and the tracker falls back to saving on this device only.
+const DATABASE_URL='https://kob-tracker-6f8c7-default-rtdb.firebaseio.com';
+// ─────────────────────────────────────────────────────────────────────
 const CACHE='upnorth-kob-v1';
+try{const s=JSON.parse(localStorage.getItem(CACHE));if(s&&s.names?.length===N&&s.wins?.length===N&&s.diff?.length===N&&s.wins.every(r=>r.length===G)&&s.diff.every(r=>r.length===G)){state=s;state.metric=['combined','wins','diff'].includes(s.metric)?s.metric:'combined'}}catch{}
+let db=null,live=false;
 function setStatus(t){const e=$('save-note');if(e)e.textContent=t}
-function save(){try{localStorage.setItem(CACHE,JSON.stringify(state));setStatus('Saved on this device')}catch{setStatus('Browser storage unavailable · scores may not persist')}}
+function cacheLocal(){try{localStorage.setItem(CACHE,JSON.stringify(state));return true}catch{return false}}
+function save(){const ok=cacheLocal();if(!db)setStatus(ok?'Saved on this device only':'Browser storage unavailable · scores may not persist')}
 function applyChange(target,c){if(c.field==='names')target.names[c.i]=c.value;else if(c.field==='wins'||c.field==='diff')target[c.field][c.i][c.g]=c.value;else if(c.field==='metric')target.metric=c.value;else if(c.field==='reset'){target.wins=empty();target.diff=empty()}}
-function recordChange(change){applyChange(state,change);save()}
+function pushChange(c){if(!db)return;const u={};
+ if(c.field==='names')u['names/'+c.i]=c.value;
+ else if(c.field==='wins'||c.field==='diff')u[c.field+'/'+c.i+'/'+c.g]=c.value;
+ else if(c.field==='reset'){u.wins=empty();u.diff=empty()}
+ else return;
+ db.update(u).catch(()=>setStatus('Could not save to the shared scoreboard · check your connection'))}
+function recordChange(change){applyChange(state,change);save();pushChange(change)}
 function syncCloud(){save()}
+// Firebase may hand arrays back as arrays or as {"0":…} objects; both index the same way.
+const grid=v=>Array.from({length:N},(_,i)=>Array.from({length:G},(_,g)=>{const x=v?.[i]?.[g];return x==null?'':String(x)}));
+function sharedData(){return{names:state.names.slice(),wins:state.wins.map(r=>r.slice()),diff:state.diff.map(r=>r.slice())}}
+function refreshInputs(){const a=document.activeElement;
+ document.querySelectorAll('[data-name]').forEach(el=>{if(el===a)return;const v=state.names[+el.dataset.name];if(el.value!==v)el.value=v});
+ document.querySelectorAll('.score').forEach(el=>{if(el===a)return;const v=state[el.dataset.kind][+el.dataset.i][+el.dataset.g];if(el.value!==v){el.value=v;el.setCustomValidity('')}styleScore(el)})}
+function applyRemote(v){state.names=Array.from({length:N},(_,i)=>{const x=v.names?.[i];return x==null?'':String(x)});state.wins=grid(v.wins);state.diff=grid(v.diff);refreshInputs();render()}
+function liveStatus(){setStatus(live?'Live · scores shared across all devices':'Offline · changes will sync when reconnected')}
+function connect(){
+ if(!DATABASE_URL)return;
+ if(!window.firebase){setStatus('Could not load the sync library · saved on this device only');return}
+ try{firebase.initializeApp({databaseURL:DATABASE_URL});const rdb=firebase.database();db=rdb.ref('kob');
+  setStatus('Connecting to shared scoreboard…');
+  db.on('value',snap=>{const v=snap.val();
+   if(!v){db.transaction(cur=>cur||sharedData());return}// first ever load: seed with this device's scores
+   applyRemote(v);liveStatus()},
+   err=>{db=null;setStatus('Shared scoreboard unavailable ('+(err&&err.code||'error')+') · saved on this device only')});
+  rdb.ref('.info/connected').on('value',s=>{live=!!s.val();if(db)liveStatus()});
+ }catch(e){db=null;setStatus('Shared scoreboard unavailable · saved on this device only')}
+}
 // Slot order in supplied schedule: Dane + Carolyn; Leo + David N;
 // Ella + David B; Zoe + Allan; Rebecca + Chase; Saran + RJ.
 // All positions reference current editable pair slots, not hardcoded names.
@@ -263,5 +299,5 @@ $('reset').addEventListener('click',()=>showReset($('reset-confirm').hidden));
 $('cancel-reset').addEventListener('click',()=>showReset(false));
 $('confirm-reset').addEventListener('click',()=>{recordChange({field:'reset'});boot();showReset(false);syncCloud()});
 $('reset-confirm').addEventListener('keydown',e=>{if(e.key==='Escape')showReset(false)});
-buildSchedule();buildCrowd();boot();syncCloud();
+buildSchedule();buildCrowd();boot();connect();
 </script></body></html>
